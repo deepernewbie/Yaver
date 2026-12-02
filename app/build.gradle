@@ -11,8 +11,8 @@ android {
         applicationId "com.plusai.yaver"
         minSdk 26
         targetSdk 34
-        versionCode 43         // raise this on every release
-        versionName "5.1.2"
+        versionCode 44         // raise this on every release
+        versionName "5.1.3"
     }
 
     signingConfigs {

@@ -75,8 +75,16 @@ class KeepAliveReceiver : BroadcastReceiver() {
         val pending = goAsync()
         val wl = try { context.getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yaver:mailkeepalive")?.apply { acquire(110_000L) } } catch (e: Throwable) { null }
         Y.bg {
-            try { MailKeepAlive.ping() } finally {
-                MailKeepAlive.arm(context)
+            try {
+                // an exact alarm lets yaver start the always-on service again after Android refused it in the background
+                if (Prefs.on("alwaysOn", true) && !AgentService.running) {
+                    AgentService.start(context)
+                    // until it runs, new-mail notifications come from here
+                    try { MailWatch.check(context) } catch (e: Throwable) { Diag.e("mailwatch", "alarm check", e) }
+                }
+                if (intent.action == MailKeepAlive.ACTION) MailKeepAlive.ping()
+            } finally {
+                if (intent.action == MailKeepAlive.ACTION) MailKeepAlive.arm(context)
                 try { wl?.release() } catch (_: Throwable) {}
                 pending.finish()
             }

@@ -116,7 +116,7 @@ object Mail {
         val last = Prefs.get("mail.loginNotified", "0").toLongOrNull() ?: 0L
         if (System.currentTimeMillis() - last > 3 * 3600_000L) {
             Prefs.put("mail.loginNotified", System.currentTimeMillis().toString())
-            Notifier.show(Y.app, Y.t("Sign in to your mail", "Postada oturum açın"), Y.t("Your mail session ended. Tap to sign in — the password is filled in for you.", "Posta oturumunuz kapandı. Oturum açmak için dokunun — şifre otomatik doldurulur."), "mail_login", null, Notifier.CH_MAIL)
+            Notifier.show(Y.app, Y.t("Sign in to your mail", "Postada oturum açın"), Y.t("Your mail session ended. Tap to sign in — the password is filled in for you.", "Posta oturumunuz kapandı. Oturum açmak için dokunun — şifre otomatik doldurulur."), "mail_login", null, Notifier.CH_MAIL, fixedId = 0x4D000002)
         }
         lastError = msg
     }

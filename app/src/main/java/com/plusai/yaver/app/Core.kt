@@ -97,6 +97,8 @@ object Prefs {
     fun init(c: Context) { if (sp == null) sp = c.getSharedPreferences("yaver_native", Context.MODE_PRIVATE) }
     fun get(k: String, d: String = ""): String = sp?.getString(k, d) ?: d
     fun put(k: String, v: String) { sp?.edit()?.putString(k, v)?.apply() }
+    /** Written to disk before returning — for state that must survive the process being killed right after. */
+    fun putNow(k: String, v: String) { sp?.edit()?.putString(k, v)?.commit() }
     fun remove(k: String) { sp?.edit()?.remove(k)?.apply() }
     fun on(k: String, d: Boolean): Boolean { val v = get(k, ""); return if (v.isEmpty()) d else v == "1" }
     fun set(k: String, b: Boolean) = put(k, if (b) "1" else "0")
@@ -183,9 +185,9 @@ object Notifier {
     }
 
     fun show(c: Context, title: String, text: String, action: String? = null, payload: String? = null, channel: String = CH_MAIN, pi: PendingIntent? = null,
-             actions: ((Int) -> List<Notification.Action>)? = null): Int {
+             actions: ((Int) -> List<Notification.Action>)? = null, fixedId: Int = 0): Int {
         if (!canPost(c)) return -1
-        val id = ids.incrementAndGet()
+        val id = if (fixedId != 0) fixedId else ids.incrementAndGet()
         val b = Notification.Builder(c, channel)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title)

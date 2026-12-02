@@ -31,7 +31,27 @@ class AgentService : Service() {
         private val jobs = AtomicInteger(0)
 
         fun start(c: Context) {
-            try { c.startForegroundService(Intent(c, AgentService::class.java)) } catch (e: Throwable) { android.util.Log.w("yaver", "service: $e") }
+            try { c.startForegroundService(Intent(c, AgentService::class.java)) } catch (e: Throwable) {
+                Diag.i("service", "could not start the always-on service now (${e.javaClass.simpleName}) — retrying from an alarm")
+                try { retryLater(c) } catch (_: Throwable) {}
+            }
+        }
+
+        const val RETRY = "com.plusai.yaver.SERVICE_RETRY"
+
+        /**
+         * An exact alarm in [minutes]: when it fires Android lets yaver start the always-on service again, and the
+         * mail check runs from it meanwhile (see [KeepAliveReceiver]).
+         */
+        @Volatile private var retries = 0
+        fun retryLater(c: Context) {
+            if (!Prefs.on("alwaysOn", true)) return
+            val minutes = minOf(15, 2 shl minOf(retries++, 3))   // 2, 4, 8, 15, 15…
+            val am = c.getSystemService(android.app.AlarmManager::class.java) ?: return
+            val pi = PendingIntent.getBroadcast(c, 4712, Intent(c, KeepAliveReceiver::class.java).setAction(RETRY), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val at = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
+            else am.setAndAllowWhileIdle(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pi)
         }
 
         fun stop(c: Context) {
@@ -97,11 +117,18 @@ class AgentService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(NOTIF_ID, notification())
-            running = true
+            running = true; retries = 0
             registerScreenOn()
         } catch (e: Throwable) {
-            runCatching { File(filesDir, "last-crash.txt").writeText("Always-on service could not start:\n" + android.util.Log.getStackTraceString(e)) }
+            // Android 12+ refuses to start a foreground service while yaver is in the background — e.g. when the
+            // system restarts the service at night. That is not a crash: note it, keep working without the
+            // service, and start it again from the next exact alarm (allowed) or when yaver is opened.
+            val refused = Build.VERSION.SDK_INT >= 31 && e is android.app.ForegroundServiceStartNotAllowedException
+            if (refused) Diag.i("service", "Android did not allow the always-on service to start in the background — retrying from the next alarm")
+            else runCatching { File(filesDir, "last-crash.txt").writeText("Always-on service could not start:\n" + android.util.Log.getStackTraceString(e)) }
             intent?.getStringExtra("prompt")?.let { work(this, it, intent.getStringExtra("title") ?: "yaver", null) }
+            running = false
+            try { retryLater(this) } catch (x: Throwable) { Diag.e("service", "retry alarm", x) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -149,23 +176,43 @@ class AgentService : Service() {
 
 /** New-mail notifications. */
 object MailWatch {
-    fun check(c: Context) {
+    /** Same mail = same id, or same sender + subject + received time (ids can change when the connection mode changes). */
+    fun fingerprint(m: MailHeader): String = "fp:" + ((m.from?.email?.lowercase() ?: "") + "|" + m.subject.trim() + "|" + m.received).hashCode().toString(36)
+
+    /** Which of [items] are new against [seen] (ids and fingerprints); adds them to [seen]. */
+    fun fresh(items: List<MailHeader>, seen: MutableList<String>): List<MailHeader> {
+        val have = HashSet(seen)
+        val out = ArrayList<MailHeader>()
+        for (m in items) {
+            val fp = fingerprint(m)
+            if (m.id !in have && fp !in have) out.add(m)
+            if (m.id !in have) { seen.add(m.id); have.add(m.id) }
+            if (fp !in have) { seen.add(fp); have.add(fp) }
+        }
+        while (seen.size > 800) seen.removeAt(0)
+        return out
+    }
+
+    /** One notification per mail, always under the same id: a repeat replaces it instead of stacking a copy. */
+    fun notifId(m: MailHeader): Int = 0x4D000000 or (fingerprint(m).hashCode() and 0x00FFFFFF)
+
+    /** Synchronized: two checks at once (service timer and the alarm path) must not both announce the same mail. */
+    @Synchronized fun check(c: Context) {
         if (!Cfg.mailNotify || !Cfg.mailConfigured || Cfg.mailUser.isEmpty() && Cfg.mailMode.isEmpty()) return
         val r = Mail.use { it.find("inbox", "", true, 15, 0) }
-        val seen = try { JSONArray(Prefs.get("mail.seen", "[]")) } catch (e: Exception) { JSONArray() }
-        val set = (0 until seen.length()).map { seen.getString(it) }.toMutableList()
+        val seenArr = try { JSONArray(Prefs.get("mail.seen", "[]")) } catch (e: Exception) { JSONArray() }
+        val seen = (0 until seenArr.length()).map { seenArr.getString(it) }.toMutableList()
         val first = Prefs.get("mail.seenInit", "") != "1"
-        val fresh = r.items.filter { it.id !in set }
-        for (m in fresh) set.add(m.id)
-        while (set.size > 400) set.removeAt(0)
-        Prefs.put("mail.seen", JSONArray(set).toString())
-        Prefs.put("mail.seenInit", "1")
+        val fresh = fresh(r.items, seen)
+        Prefs.putNow("mail.seen", JSONArray(seen).toString())
+        Prefs.putNow("mail.seenInit", "1")
         if (first || fresh.isEmpty()) return
+        Diag.i("mailwatch", "new mail: ${fresh.size}")
         if (fresh.size <= 3) for (m in fresh) {
             Notifier.show(c, "📬 " + (m.from?.short ?: "?"), m.subject + if (m.preview.isNotBlank()) "\n" + m.preview.replace(Regex("\\s+"), " ").take(200) else "", "mail_open", m.id, Notifier.CH_MAIL,
-                actions = { nid -> MailActions.forMail(c, m.id, nid) })
+                actions = { nid -> MailActions.forMail(c, m.id, nid) }, fixedId = notifId(m))
         } else Notifier.show(c, "📬 " + Y.t("${fresh.size} new e-mails", "${fresh.size} yeni e-posta"), fresh.take(6).joinToString("\n") { "${it.from?.short ?: "?"}: ${it.subject}" }, "mail", null, Notifier.CH_MAIL,
-            actions = { nid -> MailActions.forMany(c, fresh.map { it.id }, nid) })
+            actions = { nid -> MailActions.forMany(c, fresh.map { it.id }, nid) }, fixedId = 0x4D000001)
     }
 }
 
