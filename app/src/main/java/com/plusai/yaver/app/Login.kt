@@ -179,8 +179,13 @@ class MailLoginActivity : Activity() {
         }
         // the session already ended: start from a clean slate, or the gateway keeps answering with the dead session
         SilentLogin.visible = true; SilentLogin.abort()
-        if (Mail.needsSignIn || intent.getBooleanExtra("fresh", false)) { Diag.i("login", "session had ended: clearing the gateway cookies first"); MailSession.clear(origin) }
-        web.loadUrl(startUrl())
+        if (Mail.needsSignIn || intent.getBooleanExtra("fresh", false)) {
+            // end the old session on the gateway first, then load the sign-in page: an auto-submit against a gateway
+            // that still counts the old session was refused ("session" error, several tries needed)
+            Diag.i("login", "session had ended: ending it on the gateway and clearing its cookies first")
+            hint.text = Y.t("Closing the old session…", "Eski oturum kapatılıyor…")
+            MailSession.clear(origin) { if (!isFinishing && !isDestroyed) { hint.text = Y.t("Sign in as usual. yaver continues by itself when your inbox appears.", "Her zamanki gibi oturum açın. Gelen kutunuz görününce yaver kendiliğinden devam eder."); web.loadUrl(startUrl()) } }
+        } else web.loadUrl(startUrl())
         web.postDelayed(ticker, 3000)
     }
 
@@ -191,11 +196,14 @@ class MailLoginActivity : Activity() {
     private fun newSession(auto: Boolean) {
         resets++
         autoSubmits = 0; lastAutoUrl = ""; done = false
-        MailSession.clear(origin)
-        try { web.clearCache(false) } catch (_: Throwable) {}
-        hint.text = Y.t("Started a new session — sign in again.", "Yeni oturum başlatıldı — yeniden oturum açın.")
+        hint.text = Y.t("Closing the old session…", "Eski oturum kapatılıyor…")
         Diag.i("login", "new session (${if (auto) "gateway error page" else "button"})")
-        web.postDelayed({ web.loadUrl(startUrl()) }, 600)
+        MailSession.clear(origin) {
+            if (isFinishing || isDestroyed) return@clear
+            try { web.clearCache(false) } catch (_: Throwable) {}
+            hint.text = Y.t("Started a new session — sign in again.", "Yeni oturum başlatıldı — yeniden oturum açın.")
+            web.postDelayed({ web.loadUrl(startUrl()) }, 300)
+        }
     }
 
     /** F5 / gateway error pages ("Access was denied…", "session could not be established", "start a new session"). */
@@ -363,7 +371,30 @@ class BrowserActivity : Activity() {
 
 /** Cookies of the mail server and its gateway (F5 MRHSession, LastMRH_Session, F5_ST, OWA cadata/canary…). */
 object MailSession {
-    fun clear(origin: String) {
+    /**
+     * Ends the gateway session on the server (F5: /vdesk/hangup.php3, plus OWA's logoff) with the cookies it has now.
+     * Only deleting the cookies on the phone left the session open on the gateway, which limits open sessions per
+     * user — the next sign-in was then refused until old sessions timed out. Background thread, a few seconds at most.
+     */
+    fun hangup(origin: String, after: (() -> Unit)? = null) {
+        val cookies = try { CookieManager.getInstance().getCookie("$origin/") ?: "" } catch (_: Throwable) { "" }
+        if (cookies.isEmpty()) { after?.let { Y.main.post(it) }; return }
+        val go = {
+            for (path in listOf("/vdesk/hangup.php3", "/owa/auth/logoff.aspx?Cmd=logoff")) try {
+                val c = java.net.URL(origin + path).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 3000; c.readTimeout = 3000; c.instanceFollowRedirects = false
+                c.setRequestProperty("Cookie", cookies); c.setRequestProperty("User-Agent", Mail.ua)
+                val code = c.responseCode; try { c.inputStream.close() } catch (_: Throwable) {}; c.disconnect()
+                Diag.i("login", "ended the old gateway session: $path → $code")
+            } catch (e: Throwable) { Diag.i("login", "could not end the old gateway session at $path: ${e.javaClass.simpleName}") }
+        }
+        if (after != null) Y.bg { go(); Y.main.post(after) }
+        else if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) Y.bg { go() } else go()
+    }
+
+    /** [after] runs on the main thread once the old gateway session has been ended (a few seconds at most). */
+    fun clear(origin: String, after: (() -> Unit)? = null) {
+        hangup(origin, after)   // reads the cookies before they are deleted below
         val cm = CookieManager.getInstance()
         val host = try { Uri.parse(origin).host ?: "" } catch (e: Throwable) { "" }
         val names = LinkedHashSet<String>()

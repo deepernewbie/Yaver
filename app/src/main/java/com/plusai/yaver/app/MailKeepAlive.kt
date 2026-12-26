@@ -94,6 +94,10 @@ class KeepAliveReceiver : BroadcastReceiver() {
 
 object SilentLogin {
     @Volatile private var lastTry = 0L
+    /** silent sign-ins that failed in a row: wait 10, 20, 40 min between them, and after 3 stop until the user signs in */
+    @Volatile private var fails = 0
+    fun succeeded() { fails = 0 }
+    private fun gapMs() = 10 * 60_000L shl minOf(fails, 2)
     @Volatile var running = false
     /** the visible sign-in page is open: a hidden sign-in now would clear the gateway cookies under the user */
     @Volatile var visible = false
@@ -103,7 +107,7 @@ object SilentLogin {
     fun abort() { abortNow?.let { Diag.i("relogin", "stopped: the sign-in page was opened"); it() } }
 
     fun canTry(): Boolean = Cfg.mailAutoSubmit && Cfg.mailPass.isNotEmpty() && Cfg.mailUser.isNotEmpty() && Mail.owaOrigin != null &&
-        Looper.myLooper() != Looper.getMainLooper() && !running && !visible && System.currentTimeMillis() - lastTry > 10 * 60_000L
+        Looper.myLooper() != Looper.getMainLooper() && !running && !visible && fails < 3 && System.currentTimeMillis() - lastTry > gapMs()
 
     /**
      * Signs in again on a hidden page. Blocking (background thread only); true when the mailbox works again.
@@ -203,7 +207,12 @@ object SilentLogin {
             running = false; abortNow = null
             Y.main.post { try { view?.stopLoading(); view?.destroy() } catch (_: Throwable) {}; view = null }
         }
-        Diag.i("relogin", if (ok) "signed in again silently" else "silent sign-in did not finish${if (needCode) " (the gateway asks for an authenticator code)" else ""}")
+        if (ok) fails = 0 else {
+            fails++
+            // end the half-made gateway session this try opened, so it does not count against the user's own sign-in
+            try { MailSession.hangup(origin) } catch (_: Throwable) {}
+        }
+        Diag.i("relogin", if (ok) "signed in again silently" else "silent sign-in did not finish (${fails}. failure${if (fails >= 3) ", no more tries until you sign in" else ""})${if (needCode) " (the gateway asks for an authenticator code)" else ""}")
         if (ok) Prefs.put("mail.lastOk", System.currentTimeMillis().toString())
         return ok
     }

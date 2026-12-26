@@ -13,7 +13,26 @@ object Mail {
     @Volatile private var ex: Exchange? = null
     @Volatile var status: String = ""
     @Volatile var lastError: String = ""
+    /** The mail session has ended and only a new sign-in helps. Kept across restarts (Prefs "mail.deadSince"). */
     @Volatile var needsSignIn: Boolean = false
+        set(v) { field = v; try { Prefs.put("mail.deadSince", if (v) (Prefs.get("mail.deadSince", "").ifEmpty { System.currentTimeMillis().toString() }) else "") } catch (_: Throwable) {} }
+    /** while the session is dead: when a real request last went out (one look every 15 minutes, in case it came back) */
+    @Volatile private var lastDeadProbe = 0L
+    private const val DEAD_PROBE_MS = 15 * 60_000L
+
+    /**
+     * While the session is known to be dead, nothing goes to the mail server: every request to the gateway (F5) opens
+     * one more pending session there, the gateway then refuses the user's own sign-in ("session" errors, 3–4 tries),
+     * and each try built a hidden web page on the main thread ("app not responding"). A silent sign-in (rate-limited)
+     * and one look every 15 minutes are the only exceptions; the user's sign-in on the page clears this.
+     */
+    fun deadNow(): Boolean {
+        if (!needsSignIn && Prefs.get("mail.deadSince", "").isNotEmpty()) needsSignIn = true  // after a restart
+        if (!needsSignIn) return false
+        val now = System.currentTimeMillis()
+        if (now - lastDeadProbe > DEAD_PROBE_MS) { lastDeadProbe = now; return false }
+        return true
+    }
     /** guards connect(); never waited on from the main thread — connecting waits for the main thread (the mail web view) */
     private val lock = java.util.concurrent.locks.ReentrantLock()
     /** bumped by reset(): a connect that started before a reset (old cookies, ended session) stops at the next step */
@@ -123,9 +142,21 @@ object Mail {
 
     /** Runs a mailbox operation; on an ended session it reconnects once, then asks the user to sign in. */
     /** Connects; when the session has ended, tries a silent sign-in once before asking the user. */
-    private fun connectOrRelogin(cancel: Cancel?): Exchange = try { connect(cancel) } catch (l: LoginRequired) {
-        Diag.i("mail", "session ended (${MailKeepAlive.lifeNote()})")
-        if (SilentLogin.canTry() && SilentLogin.run(cancel)) connect(cancel) else throw l
+    private fun connectOrRelogin(cancel: Cancel?): Exchange {
+        if (ex == null && deadNow()) {
+            if (SilentLogin.canTry() && SilentLogin.run(cancel)) return connect(cancel)
+            throw LoginRequired(Y.t("Your mail session has ended — sign in to your mail again (tap the notification or Settings → Mail).",
+                "Posta oturumunuz kapandı — postada yeniden oturum açın (bildirime ya da Ayarlar → Posta'ya dokunun)."))
+        }
+        return try { connect(cancel) } catch (l: LoginRequired) {
+            Diag.i("mail", "session ended (${MailKeepAlive.lifeNote()})")
+            val wasDead = needsSignIn
+            needsSignIn = true
+            // drop the hidden mail page (it now shows the gateway's sign-in page and keeps a session open there)
+            try { WebOwa.reset() } catch (_: Throwable) {}
+            if (wasDead) owaOrigin?.let { try { MailSession.hangup(it) } catch (_: Throwable) {} }
+            if (SilentLogin.canTry() && SilentLogin.run(cancel)) connect(cancel) else throw l
+        }
     }
 
     fun <T> use(cancel: Cancel? = null, f: (Exchange) -> T): T {
@@ -137,13 +168,14 @@ object Mail {
             try { f(connectOrRelogin(cancel)) } catch (a2: AuthException) { askToSignIn(a2.message ?: ""); throw a2 }
         } catch (io: java.io.IOException) {
             reset()
-            f(connect(cancel))
+            f(connectOrRelogin(cancel))
         }
     }
 
     /** Called after a successful sign-in on the page. */
     fun signedIn() {
-        needsSignIn = false
+        needsSignIn = false; lastDeadProbe = 0L
+        SilentLogin.succeeded()
         WebOwa.reset()   // the hidden mail page starts fresh with the new session's cookies
         Prefs.put("mail.signedInAt", System.currentTimeMillis().toString())
         try { MailKeepAlive.arm(Y.app) } catch (_: Throwable) {}

@@ -1,3 +1,15 @@
+# yaver 5.1.4
+**Posta oturumu kapandığında**
+- Oturum kapanınca yaver artık posta sunucusuna tekrar tekrar bağlanmaya çalışmıyor.
+  - Önceden posta kontrolü, widget, gün özeti ve oturumu canlı tutma her birkaç dakikada bir bağlanmaya çalışıyordu.
+  - Her deneme ana iş parçacığında gizli bir sayfa açıyordu; Android'in "uygulama yanıt vermiyor (Kapat / Bekle)" uyarısı buradan geliyordu.
+  - Her deneme, ağ geçidinde (F5) yarım kalmış bir oturum da açıyordu. Ağ geçidi kullanıcı başına açık oturum sayısını sınırladığı için sizin girişiniz "session" hatasıyla reddediliyor ve ancak 3–4 denemede geçiyordu.
+- Oturum kapalıyken posta istekleri bağlantı denemeden hemen "postada yeniden oturum açın" diyor. 15 dakikada bir tek bir kontrol yapılıyor.
+- Bu durum uygulama yeniden başlasa da hatırlanıyor. Oturum açtığınızda her şey normale dönüyor.
+- **"Yeni oturum" artık gerçekten yeni oturum.** Eski oturum ağ geçidinde de kapatılıyor (F5 `/vdesk/hangup.php3` ve OWA çıkışı). Önceden yalnızca telefondaki çerezler siliniyor, ağ geçidi eski oturumu saymaya devam ediyordu.
+- Oturum açma sayfası, eski oturum kapatıldıktan sonra yükleniyor ("Eski oturum kapatılıyor…").
+- **Arka plandaki otomatik giriş seyrekleşti.** Denemeler arası bekleme 10, 20, 40 dakikaya çıkıyor. Üç başarısız denemeden sonra siz oturum açana kadar yeniden denenmiyor. Başarısız her deneme ağ geçidinde açtığı oturumu kapatıyor.
+
 # yaver 5.1.1
 - **"Şimdi ekle / Sıraya al" artık ayrı bir anahtar değil**, "Otomatik" ve "Önce planla"nın yanında aynı tarzda tek bir çip. Yalnızca yaver çalışırken görünüyor, dokundukça ikisi arasında geçiyor; seçilen mod kısa bir bildirimle söyleniyor. Dar ekranda (360 px) üç çip tek satıra sığsın diye çipler biraz küçüldü.
 
